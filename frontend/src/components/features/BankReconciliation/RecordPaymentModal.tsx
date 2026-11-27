@@ -84,6 +84,18 @@ const BulkPaymentEntryForm = ({ transactions }: { transactions: UnreconciledTran
 
     const setIsOpen = useSetAtom(bankRecRecordPaymentModalAtom)
 
+    const commonPartyType = useMemo(() => {
+        const firstPartyType = transactions[0]?.party_type
+        if (!firstPartyType) return undefined
+        return transactions.every((t) => t.party_type === firstPartyType) ? firstPartyType : undefined
+    }, [transactions])
+
+    const commonParty = useMemo(() => {
+        const firstParty = transactions[0]?.party
+        if (!commonPartyType || !firstParty) return undefined
+        return transactions.every((t) => t.party === firstParty) ? firstParty : undefined
+    }, [transactions, commonPartyType])
+
     const form = useForm<{
         party_type: PaymentEntry['party_type'],
         party: PaymentEntry['party'],
@@ -91,7 +103,12 @@ const BulkPaymentEntryForm = ({ transactions }: { transactions: UnreconciledTran
         /** GL account that's paid from or paid to */
         account: string
         mode_of_payment: PaymentEntry['mode_of_payment']
-    }>()
+    }>({
+        defaultValues: {
+            party_type: commonPartyType,
+            party: commonParty ?? '',
+        }
+    })
 
     const { call: createPaymentEntry, loading, error } = useFrappePostCall<{ message: { transaction: BankTransaction, payment_entry: PaymentEntry }[] }>('mint.apis.bank_reconciliation.create_bulk_payment_entry_and_reconcile')
 
@@ -153,6 +170,23 @@ const BulkPaymentEntryForm = ({ transactions }: { transactions: UnreconciledTran
 
     const company = transactions && transactions.length > 0 ? transactions[0].company : (currentCompany ?? '')
 
+    useEffect(() => {
+        if (commonPartyType && commonParty && company) {
+            call.get('mint.apis.bank_reconciliation.get_party_details', {
+                company: company,
+                party_type: commonPartyType,
+                party: commonParty
+            }).then((res) => {
+                if (res?.message) {
+                    form.setValue('party_name', res.message.party_name)
+                    form.setValue('account', res.message.party_account)
+                }
+            }).catch((err) => {
+                console.error(err)
+            })
+        }
+    }, [commonPartyType, commonParty, company, call, form])
+
     const onPartyChange = (event: ChangeEvent<HTMLInputElement>) => {
         // Fetch the party and account
         if (event.target.value) {
@@ -192,7 +226,12 @@ const BulkPaymentEntryForm = ({ transactions }: { transactions: UnreconciledTran
                                 },
                             }}
                             rules={{
-                                required: "Party Type is required"
+                                required: "Party Type is required",
+                                onChange: () => {
+                                    form.setValue('party', '')
+                                    form.setValue('party_name', '')
+                                    form.setValue('account', '')
+                                }
                             }}
                         />
                     </div>
@@ -286,8 +325,8 @@ const PaymentEntryForm = ({ selectedTransaction, selectedBankAccount }: { select
             bank_account: selectedTransaction.bank_account,
             company: selectedTransaction?.company,
             // If the money is paid, it's usually to a supplier. If it's received, it's usually from a customer
-            party_type: rule?.party_type ?? (isWithdrawal ? 'Supplier' : 'Customer'),
-            party: rule?.party ?? '',
+            party_type: selectedTransaction.party_type || rule?.party_type || (isWithdrawal ? 'Supplier' : 'Customer'),
+            party: selectedTransaction.party || rule?.party || '',
             // If the transaction is a withdrawal, set the paid from to the selected bank account
             paid_from: isWithdrawal ? selectedBankAccount.account : (rule?.account ?? ''),
             // If the transaction is a deposit, set the paid to to the selected bank account
@@ -322,7 +361,29 @@ const PaymentEntryForm = ({ selectedTransaction, selectedBankAccount }: { select
 
     const addToActionLog = useUpdateActionLog()
 
-    const { file: frappeFile } = useContext(FrappeContext) as FrappeConfig
+    const { call, file: frappeFile } = useContext(FrappeContext) as FrappeConfig
+
+    useEffect(() => {
+        if (selectedTransaction.party_type && selectedTransaction.party && selectedTransaction.company) {
+            call.get('mint.apis.bank_reconciliation.get_party_details', {
+                company: selectedTransaction.company,
+                party_type: selectedTransaction.party_type,
+                party: selectedTransaction.party
+            }).then((res) => {
+                if (res?.message) {
+                    form.setValue('party_name', res.message.party_name)
+                    if (isWithdrawal) {
+                        form.setValue('paid_to', res.message.party_account)
+                    } else {
+                        form.setValue('paid_from', res.message.party_account)
+                    }
+                    setUnpaidInvoiceOpen(true)
+                }
+            }).catch((err) => {
+                console.error(err)
+            })
+        }
+    }, [selectedTransaction.party_type, selectedTransaction.party, selectedTransaction.company, isWithdrawal, call, form, setUnpaidInvoiceOpen])
 
     const [isUploading, setIsUploading] = useState(false)
     const [uploadProgress, setUploadProgress] = useState(0)
@@ -427,7 +488,12 @@ const PaymentEntryForm = ({ selectedTransaction, selectedBankAccount }: { select
                                         type: isWithdrawal ? 'Payable' : 'Receivable'
                                     }}
                                     rules={{
-                                        required: "Party Type is required"
+                                        required: "Party Type is required",
+                                        onChange: () => {
+                                            form.setValue('party', '')
+                                            form.setValue('party_name', '')
+                                            form.setValue(isWithdrawal ? 'paid_to' : 'paid_from', '')
+                                        }
                                     }}
                                 />
                             </div>
